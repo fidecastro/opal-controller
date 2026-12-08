@@ -1,0 +1,12 @@
+diff --git i/include/depthai-shared/properties/Properties.hpp w/include/depthai-shared/properties/Properties.hpp
+index dbb8497..a8d5f9a 100644
+--- i/include/depthai-shared/properties/Properties.hpp
++++ w/include/depthai-shared/properties/Properties.hpp
+@@ -7,6 +7,7 @@ namespace dai {
+ /// Base Properties structure
+ struct Properties {
+     virtual void serialize(std::vector<std::uint8_t>& data, SerializationType type) const = 0;
++    void serialize(std::vector<std::uint8_t>& data) const { serialize(data, SerializationType::LIBNOP); }
+     virtual std::unique_ptr<Properties> clone() const = 0;
+     virtual ~Properties() = default;
+ };

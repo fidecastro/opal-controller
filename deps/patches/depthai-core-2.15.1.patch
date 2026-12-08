@@ -1,0 +1,332 @@
+diff --git i/CMakeLists.txt w/CMakeLists.txt
+index 9ff3fdd..7a224f0 100644
+--- i/CMakeLists.txt
++++ w/CMakeLists.txt
+@@ -178,6 +178,11 @@ add_library(${TARGET_CORE_NAME}
+     src/pipeline/Node.cpp
+     src/pipeline/node/XLinkIn.cpp
+     src/pipeline/node/XLinkOut.cpp
++    src/pipeline/node/ForkXLinkOut.cpp
++    src/pipeline/node/ForkDetectionNetwork.cpp
++    src/pipeline/node/PDAF.cpp
++    src/pipeline/node/UVC.cpp
++    src/pipeline/node/AudioUC.cpp
+     src/pipeline/node/ColorCamera.cpp
+     src/pipeline/node/MonoCamera.cpp
+     src/pipeline/node/StereoDepth.cpp
+diff --git i/include/depthai/device/Device.hpp w/include/depthai/device/Device.hpp
+index d8e6ba1..1bfc27b 100644
+--- i/include/depthai/device/Device.hpp
++++ w/include/depthai/device/Device.hpp
+@@ -94,6 +94,8 @@ class Device : public DeviceBase {
+      * @param pathToCmd Path to custom device firmware
+      */
+     Device(const Pipeline& pipeline, const DeviceInfo& devInfo, const std::string& pathToCmd);
++    /** usb2Mode + custom fw (local addition for Opal fw experiments) */
++    Device(const Pipeline& pipeline, const DeviceInfo& devInfo, bool usb2Mode, const std::string& pathToCmd);
+ 
+     /**
+      * Connects to any available device with a DEFAULT_SEARCH_TIME timeout.
+diff --git i/include/depthai/device/DeviceBase.hpp w/include/depthai/device/DeviceBase.hpp
+index c2322c8..326f0e7 100644
+--- i/include/depthai/device/DeviceBase.hpp
++++ w/include/depthai/device/DeviceBase.hpp
+@@ -270,6 +270,8 @@ class DeviceBase {
+      * @param usb2Mode Path to custom device firmware
+      */
+     DeviceBase(OpenVINO::Version version, const DeviceInfo& devInfo, const std::string& pathToCmd);
++    /** usb2 + custom fw (local addition) */
++    DeviceBase(OpenVINO::Version version, const DeviceInfo& devInfo, bool usb2Mode, const std::string& pathToMvcmd);
+ 
+     /**
+      * Connects to any available device with custom config.
+diff --git i/include/depthai/xlink/XLinkStream.hpp w/include/depthai/xlink/XLinkStream.hpp
+index d80994d..33f0982 100644
+--- i/include/depthai/xlink/XLinkStream.hpp
++++ w/include/depthai/xlink/XLinkStream.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ // Std
++#include <stdexcept>
+ #include <atomic>
+ #include <chrono>
+ #include <cstdint>
+diff --git i/src/device/Device.cpp w/src/device/Device.cpp
+index e2bfd0e..aa50a7f 100644
+--- i/src/device/Device.cpp
++++ w/src/device/Device.cpp
+@@ -14,6 +14,7 @@
+ #include "depthai/device/DeviceBootloader.hpp"
+ #include "depthai/pipeline/node/XLinkIn.hpp"
+ #include "depthai/pipeline/node/XLinkOut.hpp"
++#include "depthai/pipeline/node/ForkXLinkOut.hpp"
+ #include "pipeline/Pipeline.hpp"
+ #include "utility/Initialization.hpp"
+ #include "utility/Resources.hpp"
+@@ -51,6 +52,12 @@ Device::Device(const Pipeline& pipeline, const DeviceInfo& devInfo, bool usb2Mod
+     tryStartPipeline(pipeline);
+ }
+ 
++// local addition: usb2 + custom fw
++Device::Device(const Pipeline& pipeline, const DeviceInfo& devInfo, bool usb2Mode, const std::string& pathToCmd)
++    : DeviceBase(pipeline.getOpenVINOVersion(), devInfo, usb2Mode, pathToCmd) {
++    tryStartPipeline(pipeline);
++}
++
+ Device::Device(const Pipeline& pipeline, const DeviceInfo& devInfo, const char* pathToCmd) : DeviceBase(pipeline.getOpenVINOVersion(), devInfo, pathToCmd) {
+     tryStartPipeline(pipeline);
+ }
+@@ -289,12 +296,14 @@ bool Device::startPipelineImpl(const Pipeline& pipeline) {
+     }
+     for(const auto& kv : pipeline.getNodeMap()) {
+         const auto& node = kv.second;
+-        const auto& xlinkOut = std::dynamic_pointer_cast<const node::XLinkOut>(node);
+-        if(xlinkOut == nullptr) {
++        std::string streamName;
++        if(const auto xo = std::dynamic_pointer_cast<const node::XLinkOut>(node)) {
++            streamName = xo->getStreamName();
++        } else if(const auto fx = std::dynamic_pointer_cast<const node::ForkXLinkOut>(node)) {
++            streamName = fx->properties.streamName;  // Opal fork-replica node
++        } else {
+             continue;
+         }
+-
+-        auto streamName = xlinkOut->getStreamName();
+         // Create DataOutputQueue's
+         outputQueueMap[streamName] = std::make_shared<DataOutputQueue>(connection, streamName);
+ 
+diff --git i/src/device/DeviceBase.cpp w/src/device/DeviceBase.cpp
+index 9eadfa3..76d15f5 100644
+--- i/src/device/DeviceBase.cpp
++++ w/src/device/DeviceBase.cpp
+@@ -275,6 +275,11 @@ DeviceBase::DeviceBase(OpenVINO::Version version, const DeviceInfo& devInfo, con
+     init(version, false, pathToCmd);
+ }
+ 
++// local addition: usb2 + custom fw
++DeviceBase::DeviceBase(OpenVINO::Version version, const DeviceInfo& devInfo, bool usb2Mode, const std::string& pathToMvcmd) : deviceInfo(devInfo) {
++    init(version, usb2Mode, pathToMvcmd);
++}
++
+ DeviceBase::DeviceBase() : DeviceBase(OpenVINO::DEFAULT_VERSION) {}
+ 
+ DeviceBase::DeviceBase(OpenVINO::Version version) {
+@@ -914,7 +919,9 @@ bool DeviceBase::startPipeline() {
+ bool DeviceBase::startPipeline(const Pipeline& pipeline) {
+     // first check if pipeline is not already running
+     if(isPipelineRunning()) {
+-        throw std::runtime_error("Pipeline is already running");
++        // The Opal firmware starts the graph during buildPipeline, so "already
++        // running" is expected. The startPipeline RPC is still required: the
++        // data streams are created there.
+     }
+ 
+     return startPipelineImpl(pipeline);
+@@ -978,7 +985,22 @@ bool DeviceBase::startPipelineImpl(const Pipeline& pipeline) {
+     std::string errorMsg;
+     std::tie(success, errorMsg) = pimpl->rpcClient->call("buildPipeline").as<std::tuple<bool, std::string>>();
+     if(success) {
+-        pimpl->rpcClient->call("startPipeline");
++        // The Opal firmware's buildPipeline returns when the build is
++        // dispatched, not when it is finished, and a startPipeline issued too
++        // early deadlocks the RPC channel. Wait, then retry: the device can
++        // briefly reset its dispatcher after builds that contain audio nodes.
++        bool started = false;
++        std::string lastError;
++        for(int attempt = 0; attempt < 6 && !started; attempt++) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
++            try {
++                pimpl->rpcClient->call("startPipeline");
++                started = true;
++            } catch(const std::exception& e) {
++                lastError = e.what();
++            }
++        }
++        if(!started) throw std::runtime_error("startPipeline failed after retries: " + lastError);
+     } else {
+         throw std::runtime_error(errorMsg);
+         return false;
+diff --git i/src/pipeline/node/DetectionNetwork.cpp w/src/pipeline/node/DetectionNetwork.cpp
+index 13688ec..78a639a 100644
+--- i/src/pipeline/node/DetectionNetwork.cpp
++++ w/src/pipeline/node/DetectionNetwork.cpp
+@@ -18,15 +18,15 @@ DetectionNetwork::DetectionNetwork(const std::shared_ptr<PipelineImpl>& par, int
+     setOutputRefs({&out, &passthrough});
+ 
+     // Default confidence threshold
+-    properties.confidenceThreshold = 0.5;
++    properties.parser.confidenceThreshold = 0.5;
+ }
+ 
+ void DetectionNetwork::setConfidenceThreshold(float thresh) {
+-    properties.confidenceThreshold = thresh;
++    properties.parser.confidenceThreshold = thresh;
+ }
+ 
+ float DetectionNetwork::getConfidenceThreshold() const {
+-    return properties.confidenceThreshold;
++    return properties.parser.confidenceThreshold;
+ }
+ 
+ //--------------------------------------------------------------------
+@@ -36,7 +36,7 @@ MobileNetDetectionNetwork::MobileNetDetectionNetwork(const std::shared_ptr<Pipel
+     : MobileNetDetectionNetwork(par, nodeId, std::make_unique<Properties>()) {}
+ MobileNetDetectionNetwork::MobileNetDetectionNetwork(const std::shared_ptr<PipelineImpl>& par, int64_t nodeId, std::unique_ptr<Properties> props)
+     : NodeCRTP<DetectionNetwork, MobileNetDetectionNetwork, DetectionNetworkProperties>(par, nodeId, std::move(props)) {
+-    properties.nnFamily = DetectionNetworkType::MOBILENET;
++    properties.parser.nnFamily = DetectionNetworkType::MOBILENET;
+ }
+ 
+ //--------------------------------------------------------------------
+@@ -46,52 +46,52 @@ YoloDetectionNetwork::YoloDetectionNetwork(const std::shared_ptr<PipelineImpl>&
+     : YoloDetectionNetwork(par, nodeId, std::make_unique<Properties>()) {}
+ YoloDetectionNetwork::YoloDetectionNetwork(const std::shared_ptr<PipelineImpl>& par, int64_t nodeId, std::unique_ptr<Properties> props)
+     : NodeCRTP<DetectionNetwork, YoloDetectionNetwork, DetectionNetworkProperties>(par, nodeId, std::move(props)) {
+-    properties.nnFamily = DetectionNetworkType::YOLO;
++    properties.parser.nnFamily = DetectionNetworkType::YOLO;
+ }
+ 
+ void YoloDetectionNetwork::setNumClasses(const int numClasses) {
+-    properties.classes = numClasses;
++    properties.parser.classes = numClasses;
+ }
+ 
+ void YoloDetectionNetwork::setCoordinateSize(const int coordinates) {
+-    properties.coordinates = coordinates;
++    properties.parser.coordinates = coordinates;
+ }
+ 
+ void YoloDetectionNetwork::setAnchors(std::vector<float> anchors) {
+-    properties.anchors = anchors;
++    properties.parser.anchors = anchors;
+ }
+ 
+ void YoloDetectionNetwork::setAnchorMasks(std::map<std::string, std::vector<int>> anchorMasks) {
+-    properties.anchorMasks = anchorMasks;
++    properties.parser.anchorMasks = anchorMasks;
+ }
+ 
+ void YoloDetectionNetwork::setIouThreshold(float thresh) {
+-    properties.iouThreshold = thresh;
++    properties.parser.iouThreshold = thresh;
+ }
+ 
+ /// Get num classes
+ int YoloDetectionNetwork::getNumClasses() const {
+-    return properties.classes;
++    return properties.parser.classes;
+ }
+ 
+ /// Get coordianate size
+ int YoloDetectionNetwork::getCoordinateSize() const {
+-    return properties.coordinates;
++    return properties.parser.coordinates;
+ }
+ 
+ /// Get anchors
+ std::vector<float> YoloDetectionNetwork::getAnchors() const {
+-    return properties.anchors;
++    return properties.parser.anchors;
+ }
+ 
+ /// Get anchor masks
+ std::map<std::string, std::vector<int>> YoloDetectionNetwork::getAnchorMasks() const {
+-    return properties.anchorMasks;
++    return properties.parser.anchorMasks;
+ }
+ 
+ /// Get Iou threshold
+ float YoloDetectionNetwork::getIouThreshold() const {
+-    return properties.iouThreshold;
++    return properties.parser.iouThreshold;
+ }
+ 
+ }  // namespace node
+diff --git i/src/pipeline/node/SpatialDetectionNetwork.cpp w/src/pipeline/node/SpatialDetectionNetwork.cpp
+index 06b36af..0cae9e9 100644
+--- i/src/pipeline/node/SpatialDetectionNetwork.cpp
++++ w/src/pipeline/node/SpatialDetectionNetwork.cpp
+@@ -40,7 +40,7 @@ void SpatialDetectionNetwork::setSpatialCalculationAlgorithm(dai::SpatialLocatio
+ //--------------------------------------------------------------------
+ MobileNetSpatialDetectionNetwork::MobileNetSpatialDetectionNetwork(const std::shared_ptr<PipelineImpl>& par, int64_t nodeId)
+     : NodeCRTP<SpatialDetectionNetwork, MobileNetSpatialDetectionNetwork, SpatialDetectionNetworkProperties>(par, nodeId) {
+-    properties.nnFamily = DetectionNetworkType::MOBILENET;
++    properties.parser.nnFamily = DetectionNetworkType::MOBILENET;
+ }
+ 
+ //--------------------------------------------------------------------
+@@ -48,52 +48,52 @@ MobileNetSpatialDetectionNetwork::MobileNetSpatialDetectionNetwork(const std::sh
+ //--------------------------------------------------------------------
+ YoloSpatialDetectionNetwork::YoloSpatialDetectionNetwork(const std::shared_ptr<PipelineImpl>& par, int64_t nodeId)
+     : NodeCRTP<SpatialDetectionNetwork, YoloSpatialDetectionNetwork, SpatialDetectionNetworkProperties>(par, nodeId) {
+-    properties.nnFamily = DetectionNetworkType::YOLO;
++    properties.parser.nnFamily = DetectionNetworkType::YOLO;
+ }
+ 
+ void YoloSpatialDetectionNetwork::setNumClasses(const int numClasses) {
+-    properties.classes = numClasses;
++    properties.parser.classes = numClasses;
+ }
+ 
+ void YoloSpatialDetectionNetwork::setCoordinateSize(const int coordinates) {
+-    properties.coordinates = coordinates;
++    properties.parser.coordinates = coordinates;
+ }
+ 
+ void YoloSpatialDetectionNetwork::setAnchors(std::vector<float> anchors) {
+-    properties.anchors = anchors;
++    properties.parser.anchors = anchors;
+ }
+ 
+ void YoloSpatialDetectionNetwork::setAnchorMasks(std::map<std::string, std::vector<int>> anchorMasks) {
+-    properties.anchorMasks = anchorMasks;
++    properties.parser.anchorMasks = anchorMasks;
+ }
+ 
+ void YoloSpatialDetectionNetwork::setIouThreshold(float thresh) {
+-    properties.iouThreshold = thresh;
++    properties.parser.iouThreshold = thresh;
+ }
+ 
+ /// Get num classes
+ int YoloSpatialDetectionNetwork::getNumClasses() const {
+-    return properties.classes;
++    return properties.parser.classes;
+ }
+ 
+ /// Get coordianate size
+ int YoloSpatialDetectionNetwork::getCoordinateSize() const {
+-    return properties.coordinates;
++    return properties.parser.coordinates;
+ }
+ 
+ /// Get anchors
+ std::vector<float> YoloSpatialDetectionNetwork::getAnchors() const {
+-    return properties.anchors;
++    return properties.parser.anchors;
+ }
+ 
+ /// Get anchor masks
+ std::map<std::string, std::vector<int>> YoloSpatialDetectionNetwork::getAnchorMasks() const {
+-    return properties.anchorMasks;
++    return properties.parser.anchorMasks;
+ }
+ 
+ /// Get Iou threshold
+ float YoloSpatialDetectionNetwork::getIouThreshold() const {
+-    return properties.iouThreshold;
++    return properties.parser.iouThreshold;
+ }
+ 
+ }  // namespace node
+diff --git i/src/xlink/XLinkStream.cpp w/src/xlink/XLinkStream.cpp
+index fa9393d..483abe5 100644
+--- i/src/xlink/XLinkStream.cpp
++++ w/src/xlink/XLinkStream.cpp
+@@ -1,3 +1,5 @@
++// std
++#include <utility>
+ #include "depthai/xlink/XLinkStream.hpp"
+ 
+ // libraries
