@@ -86,6 +86,7 @@ struct FakeCamera : ports::CameraPort {
         if(r.kind == core::ControlKind::ManualFocus) w.lens = r.a;
         w.applied.push_back(core::describe(r));
     }
+    void scaler(int width, int height) override { w.applied.push_back("scaler " + std::to_string(width) + "x" + std::to_string(height)); }
     void setFocusWindow(double x0, double y0, double x1, double y1) override {
         char b[64];
         std::snprintf(b, sizeof b, "%.2f %.2f %.2f %.2f", x0, y0, x1, y1);
@@ -469,6 +470,46 @@ void testServiceHoldsSettingsUntilTheStreamRuns() {
         "effect mono", "focus 90", "wb auto",   // second stream: everything again, with the wb changed meanwhile
     };
     CHECK(r.w.applied == want);
+}
+
+// A client that is about to close the video says so first. The scaler is
+// given a size no video mode uses, which empties the firmware's video
+// sender; the sensor may then run on after the close, so the service
+// believes the client, not the frames, until it hears the video is open.
+void testAClientDrainsTheVideoSenderBeforeClosing() {
+    ServiceRig r;
+    // Ready at about 17. Frames from 30 on, without a pause: the sensor
+    // keeps running across the drained close.
+    r.w.cameraFrames = [](double now) { return now < 30 ? 0L : static_cast<long>((now - 30) * 30) + 1; };
+    r.commands.script = {{20, "drain"},  {25, "wb 5000"}, {35, "drain"},        {36, "status"}, {37, "af-region 1 2 3 4"},
+                         {40, "resume 640 360"}, {41, "resume 3840 2160"}, {42, "status"}, {45, "quit"}};
+    CHECK(r.run() == Outcome::Interrupted);
+    const auto& a = r.commands.replies;
+    CHECK(a[0] == "error the camera is not streaming");   // nothing to drain yet
+    CHECK(a[2] == "ok");
+    CHECK(a[3].rfind("ok ready streaming=0", 0) == 0);    // frames arrive, and are not believed
+    CHECK(a[4] == "error the camera is not streaming");   // a one-off has nothing to act on
+    CHECK(a[5].rfind("error resume takes a video size", 0) == 0);
+    CHECK(a[6] == "ok");
+    CHECK(a[7].rfind("ok ready streaming=1", 0) == 0);
+    const std::vector<std::string> want{
+        "focus auto", "wb 5000",   // first stream: the settings
+        "scaler 640x360",          // drain
+        "scaler 3840x2160",        // resume
+        "focus auto", "wb 5000",   // and the settings again, as after any stream start
+    };
+    CHECK(r.w.applied == want);
+}
+
+// A client that drained and never said the video was open again is not
+// believed for ever: the frames count again after the hold.
+void testADrainThatIsNeverResumedExpires() {
+    ServiceRig r;
+    r.w.cameraFrames = [](double now) { return now < 30 ? 0L : static_cast<long>((now - 30) * 30) + 1; };
+    r.commands.script = {{35, "drain"}, {45, "status"}, {60, "status"}, {61, "quit"}};
+    CHECK(r.run() == Outcome::Interrupted);
+    CHECK(r.commands.replies[1].rfind("ok ready streaming=0", 0) == 0);
+    CHECK(r.commands.replies[2].rfind("ok ready streaming=1", 0) == 0);
 }
 
 // ---- host autofocus: the search itself -------------------------------------
@@ -1031,6 +1072,8 @@ int main() {
     testVideoWaitsForTheFirmwareToSettle();
     testServiceBootsSettlesAndTakesCommands();
     testServiceHoldsSettingsUntilTheStreamRuns();
+    testAClientDrainsTheVideoSenderBeforeClosing();
+    testADrainThatIsNeverResumedExpires();
     testFocusSweepFindsThePeakAndHolds();
     testFocusFollowsASubjectThatMoved();
     testFocusWithAMovingSubject();

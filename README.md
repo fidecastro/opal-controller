@@ -201,6 +201,7 @@ still build and run; only the `opalctl` binary is skipped.
 ## Commands
 
 ```
+opalctl version                     the release this binary was built from
 opalctl status                      which firmware the camera is running, and at what speed
 opalctl reset                       send the camera back to its bootloader (it then boots
                                     its stored firmware as usual)
@@ -334,6 +335,8 @@ effect NAME         off mono negative solarize sepia posterize whiteboard blackb
 scene NAME          off face_priority action portrait landscape night ... (core/control.hpp)
 ae-region X Y W H   meter exposure from this area, in sensor pixels (3840x2160)
 af-region X Y W H   focus once on this area
+drain               say this before you close the video
+resume W H          say this once the video is open again, with its size
 quit                end the session; the camera returns to its flash firmware
 ```
 
@@ -355,6 +358,20 @@ lens). The service therefore keeps the latest request per setting and sends
 them all one second after the video stream starts, and again each time it
 restarts. Clients may send settings at any time after `ready`. `af-region`
 is a one-off action, not a setting, and is refused while nothing streams.
+
+`drain` and `resume` are for a client that opens and closes the video
+itself, and such a client should say them at every close and open. What a
+closed stream leaves in the firmware's video sender stops a later stream
+from starting: the next one after a 3840x2160 stream, and at the smaller
+sizes one some streams later (known limits, below). `drain` stops the
+camera feeding the sender, so that
+it is empty when the stream closes: send it, wait half a second, close the
+video. Open the next stream first and then send `resume` with its size
+(`resume 1920 1080`); until then no frames arrive. Between the two the
+service reports `streaming=0` and holds settings back, whatever the sensor
+does. A client that says `drain` and never `resume` is believed for 20
+seconds. Do not say `resume` with no stream open: the service then waits
+for frames that cannot come and ends the session after a few seconds.
 
 Requests are not answered while the boot itself is in progress (about five
 seconds); clients should retry. The service exits when the camera or the
@@ -421,7 +438,9 @@ directory is `$XDG_STATE_HOME/opal-controller/runs/` if that is set.
   into RAM normally arms a watchdog in it, and that watchdog reset the
   camera on stream restarts (8 of 126 at the library's 1.5 s). With it off,
   0 of 300 restarts failed, level with the stored firmware's 0 of 180
-  (knowledge base, page 11, item 13). That is the controller alone:
+  (knowledge base, page 11, item 13). Those restarts were all of one
+  length, which turned out to matter: see the limit on streams closed
+  without `drain`, below. That is the controller alone:
   paused and resumed through decomposer, 2 of 60 cycles went wrong (item
   14), which is why decomposer keeps the camera on. The consequence: if the host dies,
   the firmware stays up in RAM until something resets it. `serve --reclaim`
@@ -431,11 +450,19 @@ directory is `$XDG_STATE_HOME/opal-controller/runs/` if that is set.
   stream start fails.
 - Host autofocus has been measured on the camera with static scenes only.
   A moving subject has been simulated, not yet measured.
-- **Changing resolution within a session can cost it.** Each of the four
-  sizes streams, but a start at 1920x1080 five seconds after a 4K stream
-  lost the camera 2 times in 2 (knowledge base, page 11, item 16). The
-  cause is not narrowed down. Stopping and starting at one size is the
-  case that was measured clean.
+- **Streams closed without `drain` cost the session, sooner or later.**
+  After a 4K stream it is the very next start, 6 times in 6 (knowledge
+  base, page 11, item 16). At 1080p it is a later one: in four sessions
+  of streams of varying length the 3rd, 5th, 12th and 18th start failed,
+  and what decides which was not found (item 18). With `drain` before
+  each close and `resume` after the next open, 88 streams were closed, 12
+  of them 4K, and all 83 starts that followed were clean, among them the
+  two sequences that had lost the 5th and the 18th. decomposer says both
+  by itself. A program that opens the camera directly, a browser for
+  example, says neither: under it the session ends at some stream start,
+  `opalctl serve` exits, and a new session has to be started.
+  [Page 13](docs/knowledge-base/13-starting-and-stopping.md) is the short
+  account.
 - The longest session measured so far is one hour (clean: no device loss,
   no restart), and real use so far is one camera on one desk; see
   [the record](docs/knowledge-base/12-field-record.md).
@@ -489,6 +516,7 @@ anything beyond the standard library, or if depthai appears outside
 | [08 – Failure modes](docs/knowledge-base/08-failure-modes.md) | Something went wrong |
 | [11 – Controller findings](docs/knowledge-base/11-controller-findings.md) | You want the measurement behind a statement on this page |
 | [12 – The record](docs/knowledge-base/12-field-record.md) | You want to know how it has held up in use |
+| [13 – Starting and stopping the video](docs/knowledge-base/13-starting-and-stopping.md) | You write a program that opens the camera, or want to know what was tested about stream starts and stops |
 
 ## Licence
 

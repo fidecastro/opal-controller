@@ -79,6 +79,10 @@ class Service {
     double lastFrameAt_ = -1;
     double streamSince_ = -1;
     bool settingsSent_ = false;
+    // A client has said it is about to close the video ("drain") and has
+    // not yet said it is open again ("resume").
+    bool drained_ = false;
+    double drainedAt_ = -1;
     Autofocus autofocus_;
     std::atomic<long> sensorLinkErrors_{0};  // counted on the console thread
     core::SensorLinkWatch sensorLink_;

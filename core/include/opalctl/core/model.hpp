@@ -68,6 +68,21 @@ const char* name(Autofocus a);
 constexpr int kSensorWidth = 3840;
 constexpr int kSensorHeight = 2160;
 
+// The picture sizes the video interface offers on USB 3.
+inline bool isVideoSize(int w, int h) {
+    return (w == 3840 && h == 2160) || (w == 2560 && h == 1440) || (w == 1920 && h == 1080) || (w == 1280 && h == 720);
+}
+// A size no video mode uses. The firmware's video sender transmits only
+// frames of the selected mode's size, so a scaler set to this one lets the
+// sender run dry while the host still reads: nothing is left in it when the
+// stream is then closed. What a 4K stream leaves behind otherwise hangs the
+// next stream start (knowledge base 11, item 16).
+constexpr int kDrainWidth = 640;
+constexpr int kDrainHeight = 360;
+// How long a client that announced a close is believed without hearing
+// that the video is open again.
+constexpr double kDrainHoldSeconds = 20.0;
+
 struct GraphSpec {
     std::string firmwarePath;
     std::string tuningPath;

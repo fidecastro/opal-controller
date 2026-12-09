@@ -27,6 +27,7 @@ Host graph (a superset of the flash graph):
 ```
 ColorCamera(RGB, 4K30, preview 300×300)
   ├─ isp ──────> ImageManip(maxOut 4K NV12) <── Script(resize state machine)
+  │                 │                        <── XLinkIn "scaler" → host: drain, resume
   │                 └─ out ──> UVC(gpios 34/37/58)      → USB video
   ├─ preview ──> PDAF(flash-tuned Kalman) ──> inputControl (focus loop!)
   ├─ preview ──> XLinkOut "prev"                        → host data

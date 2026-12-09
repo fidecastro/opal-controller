@@ -145,12 +145,40 @@ where known, and the safe recovery. **No procedure here writes flash.**
 
 ## 11. Camera lost on a stream start after a 4K stream
 
-- **Signature**: the session has streamed at several sizes; a start at a
-  smaller size a few seconds after a 4K stream ends, and the camera leaves
-  the bus about a second after stream-on. `device_lost`.
-- **Cause**: not established ([11](11-controller-findings.md), item 16).
-- **Fix**: none yet. The camera returns to its stored firmware by itself;
-  start a new session, and avoid changing size within one.
+- **Signature**: the session has streamed 3840x2160 once; the next stream
+  start, at any size, delivers two frames and the camera leaves the bus
+  about a second after stream-on. `device_lost`. 6 times in 6.
+- **Cause**: 4K frame data still in the firmware's video sender when the
+  host closes the stream; at the next start the sender stops on it, and
+  the rest of the pipeline waits ([11](11-controller-findings.md), item
+  16). A hang, not a crash; the firmware resets about 5 s later. Why 4K
+  and not the smaller sizes is not established.
+- **Fix**: none in the firmware. Empty the sender before the close: the
+  service's `drain` half a second before the stream is closed, and
+  `resume W H` once the next one is open (88 closes, 12 of them 4K, and
+  the 83 starts that followed were clean). decomposer does both by itself
+  from the release after 1.3.0. Without them, end the session after a 4K
+  stream and start a new one (about half a minute). A session that was
+  lost this way returns to the stored firmware by itself.
+
+## 12. A stream start fails after several streams closed without `drain`
+
+- **Signature**: a session in which the video has been opened and closed
+  a few times (three to eighteen in the sessions measured) by a program
+  that does not say `drain`. Then one start goes wrong, in one of two
+  ways: the camera leaves the bus 2 to 6 s after the open with at most 8
+  frames delivered (`device_lost`), or the stream delivers 9 frames and
+  stops while the camera stays on the bus and the service keeps answering.
+  In the second case further opens give no frames either.
+- **Cause**: not established. It depends on the lengths of the streams
+  closed so far and is repeatable, but no rule was found; not the way the
+  stream is ended, the pause between streams, the build or anything the
+  host sends ([11](11-controller-findings.md), item 18).
+- **Fix**: none in the firmware. `drain` before every close and `resume`
+  after every open, as for item 11: the two sequences that had failed ran
+  24 streams each without a fault. Without them, start a new session when
+  it happens; a camera that stalled without leaving the bus needs the
+  session ended (`quit`, or `opalctl reset`).
 
 ## Recovery decision tree
 
@@ -161,6 +189,8 @@ f63d present, 5000 Mbit/s → normal; hybrid via RAM boot
 f63d present, 480 Mbit/s  → do not boot; opalctl reset, then item 7 (item 8)
 partner seen, no device   → another port; rebind the host controller (item 9)
 lost 3 s after every boot → something holds the microphone open (item 10)
+lost at a later start     → streams were closed without drain (items 11, 12)
+no frames, camera present → the same; end the session and start another
 f63b/0100 stranded        → EP0 00 F5 0DA1, or just RAM-boot again
 session died, graph up    → device still streaming; re-connect host
 build fatal (device)      → check struct versions; retry boot

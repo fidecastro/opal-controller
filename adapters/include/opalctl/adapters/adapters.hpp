@@ -26,6 +26,7 @@ class DepthaiCamera : public ports::CameraPort {
     core::Telemetry telemetry() const override;
     void setFocusWindow(double x0, double y0, double x1, double y1) override;
     void apply(const core::ControlRequest& request) override;
+    void scaler(int width, int height) override;
     void close() override;
 
    private:

@@ -35,6 +35,14 @@ not cautious guesses.
 2. `opalctl status`: expect `flash  port X  5000 Mbps`.
 3. Make sure nothing else holds the camera: a running `opalctl serve`
    (decomposer starts one), a browser tab, a recorder.
+4. Close every test stream with `drain` (and say `resume` after the next
+   open), unless closing without it is the thing under test. Streams
+   closed plainly lose the camera a few starts later, by a rule nobody
+   has found: a loop of `v4l2-ctl --stream-count=100` lost its fifth
+   start 21 times in 21. A test that does not account for this measures it.
+5. Judge a stream by the frames it delivered, not by whether the camera
+   is still on the bus. A start can deliver nothing while the camera
+   stays up and the service keeps answering.
 
 ## Reading what happened
 

@@ -63,6 +63,13 @@ open through the boot (page 11, item 15).
 | 2026-11-18 | Zoom call in Chrome, through decomposer with the controller | No failure; autofocus reported as working well with a person in frame | No failure |
 | 2026-11-18 | Two one-hour soaks, viewers opening and closing the virtual camera (40, then 120) | 0 failures, one session throughout | Recording verified before and after |
 
+Bench sessions on 2026-12-08 found a risk that none of the use above
+met: a session in which the video is opened and closed several times
+without the service's `drain` ends at one of the starts
+([page 13](13-starting-and-stopping.md)). decomposer keeps the camera's
+stream open through a call and says `drain` when it does close one. A
+program that opens the camera directly cannot.
+
 One problem on the day of the call was not the camera: Chrome did not list
 the virtual cameras until the PipeWire session manager was restarted
 (decomposer's `doctor` now checks for this).

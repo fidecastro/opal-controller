@@ -153,6 +153,14 @@ dai::Pipeline buildGraph(const core::GraphSpec& g) {
         xin->setStreamName("ctrl");
         xin->setMaxDataSize(200);
         xin->out.link(cam->inputControl);
+        // Not in the camera's own graph: a second sender to the scaler's
+        // configuration, beside the script. It lets a client empty the video
+        // sender before closing a stream (Service: "drain" and "resume").
+        // With it present and unused the camera behaved as without it.
+        auto scalerIn = p.create<dai::node::XLinkIn>();
+        scalerIn->setStreamName("scaler");
+        scalerIn->setMaxDataSize(1024);
+        scalerIn->out.link(manip->inputConfig);
     }
     if(g.microphoneNodes) {
         const int v = g.microphoneVariant;
@@ -174,6 +182,7 @@ struct DepthaiCamera::Impl {
     std::unique_ptr<dai::Device> device;
     std::shared_ptr<dai::DataOutputQueue> preview;
     std::shared_ptr<dai::DataInputQueue> control;
+    std::shared_ptr<dai::DataInputQueue> scaler;
     std::atomic<long> previewFrames{0};
     std::atomic<int> lens{-1}, exposureUs{-1}, iso{-1};
     std::atomic<double> sharpness{-1}, luma{-1};
@@ -231,6 +240,7 @@ void DepthaiCamera::boot(const core::GraphSpec& g, LogSink sink) {
 
     if(!g.preview) {
         if(g.control) impl_->control = impl_->device->getInputQueue("ctrl", 4, false);
+        if(g.control) impl_->scaler = impl_->device->getInputQueue("scaler", 4, false);
         return;
     }
     impl_->preview = impl_->device->getOutputQueue("prev", 8, false);
@@ -259,6 +269,7 @@ void DepthaiCamera::boot(const core::GraphSpec& g, LogSink sink) {
         }
     });
     if(g.control) impl_->control = impl_->device->getInputQueue("ctrl", 4, false);
+    if(g.control) impl_->scaler = impl_->device->getInputQueue("scaler", 4, false);
 }
 
 std::string DepthaiCamera::describeGraph(const core::GraphSpec& g) {
@@ -347,9 +358,20 @@ void DepthaiCamera::apply(const core::ControlRequest& r) {
     impl_->control->send(c);
 }
 
+void DepthaiCamera::scaler(int width, int height) {
+    if(!impl_->scaler) throw std::runtime_error("no control channel in this session");
+    // The same message the script sends for a video mode.
+    dai::ImageManipConfig c;
+    c.setKeepAspectRatio(true);
+    c.setFrameType(dai::RawImgFrame::Type::NV12);
+    c.setResize(width, height);
+    impl_->scaler->send(c);
+}
+
 void DepthaiCamera::close() {
     impl_->preview.reset();
     impl_->control.reset();
+    impl_->scaler.reset();
     impl_->device.reset();
 }
 

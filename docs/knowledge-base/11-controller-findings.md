@@ -353,15 +353,283 @@ sizes streamed frames of the right size. The fifth start, 1920x1080 after
 the 4K stream, lost the camera about a second after stream-on, 2 times in
 2. The firmware's console shows a normal start and then nothing.
 
-Not established: whether it is the start after a 4K stream, the step down
-in size, or the fifth start of a session at 5 s gaps. The 300 clean
-restarts of item 13 were all at 1920x1080. Until it is narrowed down,
-treat a change of resolution within a session as able to cost the session.
+Narrowed down the same day, one new session per row, 100 frames per
+stream:
+
+| Streams in the session | Gap | Result |
+|---|---|---|
+| 1920x1080 five times | 5 s | all five clean |
+| 2560x1440, then 1920x1080 | 5 s | clean |
+| 3840x2160, then 1920x1080 | 5 s | lost on the second |
+| 3840x2160, then 1920x1080 | 20 s | lost on the second |
+| 3840x2160, then 3840x2160 | 5 s | lost on the second |
+| 3840x2160, then 1280x720 | 5 s | lost on the second |
+
+So it is the 4K stream: the stream start that follows one loses the
+camera, 6 times in 6 with the two runs above, whatever the next size and
+however early in the session. It is not the step down in size (4K after
+4K fails, 1440p to 1080p does not) and not the number of starts. In each
+loss the controller counted two frames of the new stream before the
+camera left the bus. A longer gap did not help at 20 s; longer ones were
+not tried.
+
+### What causes it
+
+Measured the same day with a diagnostic build (branch
+`diag/firmware-telemetry`), one new session per row unless said. The
+microphone was closed throughout.
+
+**It is leftover 4K data in the firmware's video sender.** When the host
+closes a 4K stream, part of a 4K frame is still in the sender. On the next
+stream start the sender transmits what was left before anything new, and
+after a 4K stream it stops there for good. When the sender is empty at the
+moment the 4K stream is closed, the next start is clean.
+
+The test that shows it: a host path to the scaler was added (diagnostic
+only), and the scaler was switched to 1920x1080 shortly before each 4K
+stream was closed. The sender does not transmit frames of the wrong size
+for the selected mode, so it ran dry while the host was still reading.
+
+| Before closing the 4K stream | Following stream starts |
+|---|---|
+| nothing (control, same graph) | hung, no frames |
+| scaler switched 1.5 s before | 2 of 2 clean |
+| scaler switched 0.3 s before | 3 of 3 clean |
+
+The clean starts had no faulty frames at all. An ordinary healthy restart
+(1440p then 1080p here, or 4K then 1080p on the stored firmware) begins
+with two buffers the host marks faulty, then a pause of 0.1 to 0.2 s, then
+good frames: leftovers of the previous stream, sent and survived. After a
+4K stream the host received six faulty 1920x1080-sized buffers, about one
+and a half 4K frames, and then nothing.
+
+**What the failure is.** A hang, not a crash. With the firmware asked for
+its readings twice a second it stayed on the bus for more than 30 s after
+the failed start and kept answering, both processors at 0 to 1 % load. Its
+console shows the scaler producing one frame, none of the nine control
+replays that follow a healthy start, and the preview stopping after two
+frames: the sender stops, the scaler waits for it, and the camera runs out
+of buffers. Without those questions the firmware left the bus about 5 s
+later (5.3 s in the run timed).
+
+**What was ruled out.**
+
+| Tried | Result |
+|---|---|
+| Memory: DDR 218 of 345 MB and CMX 2.4 of 2.5 MB constant; CSS heap 20 MB idle and 28 MB streaming at any size, of 79 MB | nothing near its limit; the MSS heap is 3 MB higher after a 4K stream (8 of 42 MB) |
+| Sensor at 20 fps (4K arriving at 20.8 fps, the link not full) | still hung |
+| Sensor supplies held across the stop | still hung |
+| The camera's own focus node in place of host autofocus | still hung |
+| Firmware console off | still hung |
+| Host selects 4K, scaler sends 1920x1080, 3072x1728 or 3328x1872 | nothing reaches the host; the 6 streams that followed were clean |
+| Scaler configured for 4K from the start | first 4K stream clean, second hung |
+| USB descriptors of the stored and the RAM firmware | identical |
+
+So the scaler having worked at 4K is not enough, and neither is the video
+interface having been in its 4K mode: 4K frames have to have been on
+their way to the host when the stream was closed.
+
+**The stored firmware does not do it.** Same camera, port and host
+program, microphone closed: 4K, 1080p, 4K, 4K, 720p in one firmware life,
+all clean.
+
+Not established: why 4K leftovers stop the sender when smaller ones do
+not (a 4K frame is the only one larger than the 8.3 MB the firmware
+allocates when video starts, which is a lead, not a finding); why the
+stored firmware recovers with the same graph and descriptors; what resets
+the firmware 5 s into the hang.
+
+Two things seen on the way and not followed up. The shipped graph alone
+(no preview, no control input) under RAM boot left the bus 2.8 to 3.4 s
+into its first 4K stream, 3 of 3. And stopping the sensor by control
+message before closing the stream gave one clean start and two sessions
+in which the sensor did not restart (MIPI timeouts): not a usable remedy.
+
+### The remedy: empty the sender before the close
+
+The video sender transmits only frames of the selected video mode's size.
+A scaler set to any other size therefore lets it run dry while the host
+is still reading, and a stream closed then leaves nothing behind. The
+controller's graph has a second sender to the scaler's configuration for
+this (an `XLinkIn` beside the script; the camera's own graph has none),
+and the service two requests: `drain` sets the scaler to 640x360, which
+no video mode uses, and `resume W H` sets it to the size of the stream
+that is open. The second is needed because the camera's script sends a
+size only when the host selects a different mode: without it a stream of
+the same size as the last would get no frames.
+
+Measured 2026-12-08, half a second between `drain` and the close:
+
+| Session | Closed with `drain` | Result |
+|---|---|---|
+| 4K, 4K, 1080p, 4K, 720p, 1440p, 4K | the 4K streams | all seven clean |
+| 1080p, 720p, 720p, 1440p, 4K, 4K, 1080p | every stream | all seven clean |
+| Through decomposer: 22 streams, six of them after a 4K stream | every stream | all clean, one session |
+| Control: 4K then 1080p, same graph, no `drain` | none | hung on the second |
+
+In all, 32 streams closed this way, 12 of them 4K, and the 30 starts that
+followed were clean. In a diagnostic build 0.3 s and 1.5 s were clean
+too, 5 starts of 5. Ten 1080p streams with `resume` at each start and no
+`drain` were clean as well, so a `resume` that was not needed does no
+harm, and the added node, unused, did not change the restart behaviour
+(item 18 is the same with and without it).
+
+Two things to know. After a drained close the sensor keeps running: the
+sender does not act on the close while it has nothing to send, and the
+firmware prints no "MIPI Stop" until the next stream starts (none in 21
+drained closes). So the service takes the client's word and not the
+frames between `drain` and `resume`. And a client that drains must
+resume: the scaler stays at 640x360 until someone sets it, and the
+camera's script does so only for a different size.
+
+A client that cannot announce its close, a browser for example, still
+has to end the session after a 4K stream.
+
+## 17. The stored firmware resets at its first video start if the microphone has streamed since boot
+
+Measured 2026-12-08, stored firmware at 5000 Mbit/s, video opened directly
+after 15 s of rest. With the microphone's capture stream running since
+the camera booted (a dictation program keeping inputs ready, or a
+recording started 0.3 s and 4.4 s after the microphone appeared), the
+camera left the bus 1.7 to 2.5 s into its first video stream, 7 times in
+7; six to eight frames arrived. It then boots again, the program takes the
+microphone again, and the next start does the same.
+
+What does not reset it, each on a camera that had just been rebooted with
+the microphone held as above:
+
+| Order of events | Result |
+|---|---|
+| Sound card switched off (profile off, not saved), then the first video | clean, 12 of 12 |
+| ... then the card switched on and recorded from, 6 s into that video | clean, 3 of 3 |
+| ... then video started again with the microphone streaming | clean, 13 of 13 |
+
+And a microphone opened later is harmless: opened 15 s after a reboot and
+3 s before the first video, clean once; on a firmware that had streamed
+video before, a recording started 0.5 to 25 s before the video was clean
+5 times in 5. So it is the microphone held from the boot through the
+first video start. How early it has to have been opened is not
+established.
+
+This is the stored-firmware counterpart of item 15, and it made a fallback
+to the stored firmware fail on a machine where something holds the
+microphone open. decomposer closes the microphone for the first video
+start after each boot of the camera and switches it back on six seconds
+later; with that, the daemon's start on such a camera was clean, and
+without it the camera reset twice in the 36 s the control ran.
+
+## 18. Streams closed without `drain` lose a later start
+
+Measured 2026-12-08, firmware in RAM at 5000 Mbit/s, the controller's
+service running, the microphone closed, video read directly at 1920x1080,
+about 5 s between a close and the next open. One session per row. "Lost
+at the Nth" means that streams 1 to N-1 delivered every frame asked for
+and the Nth did not.
+
+**Streams of varying length lost the camera in every session.** Lengths
+drawn at random from 40 to 300 frames (1.4 to 10 s), 24 streams asked
+for:
+
+| Lengths in frames | Closed | Result |
+|---|---|---|
+| 259, 70, 255, 294, 255, 287, 217, 56, 267, 132, 166 | plainly | lost at the 12th |
+| 269, 51, 40, 97 | plainly | lost at the 5th |
+| 104, 189, 140, 278, 293, 71, 100, 216, 174, 276, 224, 167, 176, 293, 96, 192, 192 | plainly | lost at the 18th |
+| 101 and 60 in turn | plainly | lost at the 3rd |
+| the second sequence, continued to 24 streams | `drain` half a second before each close | 24 of 24 |
+| the third sequence, continued to 24 streams | `drain` half a second before each close | 24 of 24 |
+
+**Streams of one length are clean for most lengths, and not for some.**
+Up to eight streams per session, the reader ending each one itself
+straight after the last frame:
+
+| Frames per stream | Result |
+|---|---|
+| 30 | lost at the 4th |
+| 60, 65 | eight clean |
+| 100 | lost at the 5th, 21 sessions of 21 |
+| 101 | lost at the 4th |
+| 102 | lost at the 3rd |
+| 103 (twice), 104, 105, 106, 107 | eight clean |
+| 135, 165 | eight clean |
+| 170 | lost at the 5th |
+| 100 and 97 in turn | 14 clean |
+| reader killed after 3.0, 3.3, 3.6 or 4.7 s | clean, 64 streams in 8 sessions |
+| reader killed after 4.0 s (115, 111 and 112 frames) | lost at the 4th |
+| 100 frames' time, `drain` half a second before the end | eight clean |
+
+This is why the 300 restarts of item 13 were clean: they were all of one
+length. That figure stands as measured, and says less about real use than
+it seemed to.
+
+**How the stream is ended makes no difference.** 100 frames per stream,
+lost at the 5th in every row:
+
+| Varied | |
+|---|---|
+| The end of the stream | STREAMOFF, close without it, or the process just exiting; the last buffer handed back or not |
+| The time the video stays closed | 4, 5 or 8 s |
+| The scaler's pool | 8 frames or 2 instead of 4 |
+| The build | as released, with the scaler input of item 16, a build from 2026-11-18 |
+| Host commands | autofocus off, in which the host sends the camera nothing |
+| The microphone, USB power management | closed and active throughout, both watched |
+
+**A failed start takes one of two forms.** Most often the camera leaves
+the bus 1.6 to 5.8 s after the open, the reader having got 8 frames or
+none (`device_lost`). In the random-length sessions the stream started,
+delivered 9 frames and stalled, and the camera stayed on the bus and went
+on answering the service for the 15 to 22 s until the session was ended;
+one such camera took four more opens over 45 s and gave no frame to any.
+In both the firmware's console shows an ordinary start.
+
+**No rule was found.** The result depends on the lengths of the streams so
+far, and repeatably (21 of 21). But not on the last stream's length alone
+(100 frames is survived four times, and then not), not on a set of bad
+lengths (101 then 60 lost the 3rd start; 101 alone lost the 4th, 60 alone
+none), and not on a running total: a search for a period and a per-stream
+offset such that a start fails exactly when the total of the earlier
+streams' frames falls in one part of the period found none, over 9 failed
+and 126 clean starts and periods of 6 to 420 frames.
+
+**The stored firmware does not do it.** The second and third sequences,
+read the same way from the camera running by itself (no controller,
+microphone closed), ran 24 streams each without a fault. As with the 4K
+hang, this belongs to the firmware as booted into RAM with a host
+attached, not to the firmware as such. What differs is not established;
+item 13 ends on the same question.
+
+**`drain` prevents it** as it prevents the 4K hang (item 16), and
+plausibly for the same reason: with nothing in the sender, the close
+leaves nothing behind. With the sessions of item 16, 88 streams have been
+closed with `drain`, 12 of them 4K, and the 83 starts that followed were
+all clean.
+
+Not established: what a plain close leaves behind in the firmware and why
+it takes several to matter; whether streams longer than 300 frames behave
+differently (a call is thousands of frames long, and nothing that long
+was tried in a varying sequence); and one session that does not fit, the
+five 100-frame streams of item 16's first table, which were all clean on
+the same day and build.
+
+In practice. A client that can say `drain` and `resume` should say them
+at every close and open, at any size; decomposer does. A program that
+opens the camera directly, a browser for example, cannot: under it the
+session ends at some stream start, the third at the earliest in these
+tests and the eighteenth at the latest. `opalctl serve` then exits, the
+camera returns to its stored firmware by itself, and a new session can be
+started. Tests on the bench must use `drain` as well, or they measure this
+finding and not what they set out to: a loop of `v4l2-ctl
+--stream-count=100` loses its fifth start.
 
 ## Not yet measured
 
-- Which part of the sequence in item 16 loses the camera.
-
+- Why leftover 4K data stops the video sender, and why the stored firmware
+  recovers from the same situation (item 16).
+- How early after boot the stored firmware's microphone must have been
+  opened for the first video start to reset it (item 17).
+- What a close without `drain` leaves behind in the firmware, and whether
+  streams of thousands of frames behave like the short ones measured
+  (item 18).
 - Host autofocus with a person in the frame.
 - Sessions longer than an hour.
 - Behaviour on a High-Speed (USB 2) link with the preview enabled.

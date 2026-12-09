@@ -19,7 +19,7 @@ The pages were written in two passes, and it matters which you are reading:
 - **Pages 01 to 10** are the original study (November 2026): the structure
   of the firmware and a first working hybrid session. Their descriptions of
   structure have held. Some of their operating advice has not.
-- **Pages 11 and 12** came from building and running the controller. They
+- **Pages 11 to 13** came from building and running the controller. They
   are later and measured on many more sessions. **Where they disagree with
   an earlier page, they are right**, and the earlier page says so at the
   spot.
@@ -38,6 +38,7 @@ The pages were written in two passes, and it matters which you are reading:
 | [10 – Toolchain & references](10-references.md) | Exact versions and sources | you are reproducing the work |
 | [11 – Findings from building the controller](11-controller-findings.md) | The measured rules: settling, resting, the microphone, the graph, the watchdog, autofocus | you want the measurement behind a rule |
 | [12 – What counts, and the record so far](12-field-record.md) | How the controller is judged against the stock software, and how it has held up | you want to know whether it works |
+| [13 – Starting and stopping the video](13-starting-and-stopping.md) | The four ways a stream start or stop goes wrong, what prevents each, and how sure that is | you write a program that opens the camera, or want the short version of page 11's last items |
 
 ## Words used throughout
 

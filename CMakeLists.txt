@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(opal-controller CXX)
+project(opal-controller VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -40,6 +40,7 @@ if(depthai_FOUND)
     target_link_libraries(opalctl_adapters PUBLIC opalctl_core PRIVATE depthai::core usb-1.0 ZLIB::ZLIB Threads::Threads)
 
     add_executable(opalctl cmd/opalctl.cpp)
+    target_compile_definitions(opalctl PRIVATE OPALCTL_VERSION="${PROJECT_VERSION}")
     target_link_libraries(opalctl PRIVATE opalctl_app opalctl_adapters)
 else()
     message(WARNING "pinned depthai-core not found in ${OPALCTL_DEPTHAI_DIR}: "

@@ -36,6 +36,9 @@ class CameraPort {
     // Sends one control to the running camera. Throws if there is no
     // control channel in this session.
     virtual void apply(const core::ControlRequest& request) = 0;
+    // Sets the scaler's output size, as the camera's own script does when
+    // the host selects a video mode. Throws if this session cannot.
+    virtual void scaler(int width, int height) = 0;
     // Ends the session. The camera resets and returns to flash boot.
     virtual void close() = 0;
 };

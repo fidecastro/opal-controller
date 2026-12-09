@@ -26,7 +26,7 @@ using namespace opalctl;
 namespace {
 
 void usage() {
-    std::cout << "usage: opalctl status | reset | extract ... | session ... | soak ... | graph ... | observe ... | serve ...\n"
+    std::cout << "usage: opalctl version | status | reset | extract ... | session ... | soak ... | graph ... | observe ... | serve ...\n"
                  "  extract FLASH_DUMP [--out DIR] [--force]\n"
                  "                         take firmware.mvcmd, camTuning.bin and detection.blob out of a\n"
                  "                         dump of your camera's flash (default DIR:\n"
@@ -127,6 +127,12 @@ int main(int argc, char** argv) {
         return 2;
     }
     const std::string cmd = argv[1];
+    if(cmd == "version" || cmd == "--version") {
+        // One line, for people and for decomposer's setup, which uses it to
+        // tell whether the installed controller is the release it needs.
+        std::cout << "opalctl " OPALCTL_VERSION "\n";
+        return 0;
+    }
     if(cmd == "extract") return extract(argc, argv);
     adapters::SysfsBus bus;
 

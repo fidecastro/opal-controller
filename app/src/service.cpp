@@ -1,5 +1,6 @@
 #include "opalctl/app/service.hpp"
 
+#include <cstdio>
 #include <stdexcept>
 
 namespace opalctl::app {
@@ -32,6 +33,43 @@ std::string Service::handle(const std::string& line) {
     }
     if(verb == "quit") {
         quit_ = true;
+        return "ok";
+    }
+    // "drain" before closing the video, "resume W H" once it is open again.
+    // Between the two the scaler sends a size no video mode uses, so the
+    // firmware's video sender has nothing left in it when the stream closes.
+    if(verb == "drain") {
+        if(state_ != State::Ready) return "error not ready";
+        if(!streaming_) return "error the camera is not streaming";
+        try {
+            camera_.scaler(core::kDrainWidth, core::kDrainHeight);
+        } catch(const std::exception& e) {
+            return std::string("error ") + e.what();
+        }
+        drained_ = true;
+        drainedAt_ = clock_.monotonic();
+        streaming_ = false;
+        autofocus_.pause();
+        emit("stream", {{"state", "stopped"}, {"reason", "drained"}});
+        return "ok";
+    }
+    if(verb == "resume") {
+        int w = 0, h = 0;
+        if(std::sscanf(line.c_str(), "resume %d %d", &w, &h) != 2 || !core::isVideoSize(w, h))
+            return "error resume takes a video size: 3840 2160, 2560 1440, 1920 1080 or 1280 720";
+        if(state_ != State::Ready) return "error not ready";
+        try {
+            camera_.scaler(w, h);
+        } catch(const std::exception& e) {
+            return std::string("error ") + e.what();
+        }
+        // The client knows the video is open; the frames need not be waited for.
+        drained_ = false;
+        streaming_ = true;
+        streamSince_ = lastFrameAt_ = clock_.monotonic();
+        lastFrames_ = camera_.telemetry().frames;
+        settingsSent_ = false;
+        emit("stream", {{"state", "started"}, {"reason", "resumed"}, {"size", std::to_string(w) + "x" + std::to_string(h)}});
         return "ok";
     }
     const auto parsed = core::parseControl(line);
@@ -96,6 +134,14 @@ std::string Service::focusState() const {
 void Service::trackStream() {
     const double now = clock_.monotonic();
     const long frames = camera_.telemetry().frames;
+    if(drained_) {
+        // The sensor can keep running after a drained close: the sender does
+        // not act on the close while it has nothing to send. So frames say
+        // nothing here, until the client speaks or has been silent too long.
+        lastFrames_ = frames;
+        if(now - drainedAt_ < core::kDrainHoldSeconds) return;
+        drained_ = false;
+    }
     if(frames > lastFrames_) {
         lastFrames_ = frames;
         lastFrameAt_ = now;
